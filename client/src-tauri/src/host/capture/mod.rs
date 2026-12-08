@@ -555,9 +555,41 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
 /// 连续打开失败这么多次（每次间隔 250 ms）才算采集失败
 const REPORT_AFTER: u32 = 4;
 
+#[cfg(windows)]
+struct HighResTimer;
+
+#[cfg(windows)]
+impl HighResTimer {
+    fn new() -> Self {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeBeginPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn timeEndPeriod(uPeriod: u32) -> u32;
+        }
+        unsafe {
+            let _ = timeEndPeriod(1);
+        }
+    }
+}
+
 fn capture_loop(shared: Arc<CaptureShared>) {
     let (index, max_short, system_cursor) = shared.key;
     info!(screen = index, max_short, system_cursor, "capture started");
+    #[cfg(windows)]
+    let _timer_guard = HighResTimer::new();
     raise_priority();
     // 采集线程整体使用物理像素坐标
     #[cfg(windows)]

@@ -1,0 +1,65 @@
+name: Build Windows 4K120 Test
+
+on:
+  push:
+    branches:
+      - test-4k120
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  AIRHAND_SERVER: "127.0.0.1:4433"
+  AIRHAND_SERVER_FP: ""
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    name: Windows x64 (4K120 Test)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install NASM
+        run: |
+          if choco install nasm -y --no-progress; then
+            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          else
+            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+          fi
+
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "0.4.3"
+
+      - name: Build
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_0.4.3-4k120_windows-x64-setup.exe"
+          sha256sum dist/* > dist/SHA256SUMS.txt
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-4k120
+          path: dist/*
+          if-no-files-found: error

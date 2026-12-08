@@ -202,7 +202,7 @@ impl GpuInput {
                 OutputWidth: w,
                 OutputHeight: h,
                 // 缩一帧画面在显卡上不到 1 毫秒，要质量好一点的缩放（驱动支持的话）
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
             };
             let proc_enum = video_device
                 .CreateVideoProcessorEnumerator(&desc)
@@ -559,7 +559,7 @@ impl MfEncoder {
                 // 超长 GOP：画面静止时不编码，关键帧只在控制端请求或分辨率变化时产生
                 set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
                 // 偏向速度（0=速度 100=质量）
-                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(60u32));
+                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(0u32));
                 // 长期参考帧（丢了帧时从控制端确认收到的那一帧接着编，不用编关键帧，见 airhand_link::refs）：
                 // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
                 // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
@@ -733,7 +733,7 @@ impl MfEncoder {
         }
     }
 
-    fn pump(&mut self, deadline: Instant) -> Result<()> {
+    fn pump(&mut self, started: Instant, deadline: Instant) -> Result<()> {
         let ev = self.events.as_ref().expect("async");
         match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
             Ok(e) => {
@@ -750,10 +750,15 @@ impl MfEncoder {
                 Ok(())
             }
             Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                if Instant::now() > deadline {
+                let now = Instant::now();
+                if now > deadline {
                     bail!("the hardware encoder didn't respond in time");
                 }
-                std::thread::sleep(Duration::from_micros(250));
+                if now.saturating_duration_since(started) < Duration::from_millis(6) {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_micros(500));
+                }
                 Ok(())
             }
             Err(e) => Err(anyhow!("GetEvent: {e}")),
@@ -848,16 +853,18 @@ impl MfEncoder {
             return self.pull();
         }
 
-        let deadline = Instant::now() + Duration::from_millis(1500);
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(1500);
         while self.need_input == 0 {
-            self.pump(deadline)?;
+            self.pump(started, deadline)?;
         }
         unsafe { self.transform.ProcessInput(0, &sample, 0) }.context("ProcessInput")?;
         self.need_input -= 1;
         // 低延迟模式下每输入一帧都会立即输出一帧
+        let wait_out = Instant::now();
         loop {
             while self.have_output == 0 {
-                self.pump(deadline)?;
+                self.pump(wait_out, deadline)?;
             }
             self.have_output -= 1;
             if let Some(f) = self.pull()? {
