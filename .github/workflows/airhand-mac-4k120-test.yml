@@ -1,0 +1,52 @@
+name: AirHand macOS arm64 test build
+'on':
+  push:
+    branches:
+      - ci/airhand-mac-4k120-41e83bc
+    paths:
+      - .github/workflows/airhand-mac-4k120-test.yml
+permissions:
+  contents: read
+jobs:
+  macos-arm64:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 41e83bcc0939d235e8d048069ee7cfbe60e02ba0
+          persist-credentials: false
+      - name: Verify source and toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = 41e83bcc0939d235e8d048069ee7cfbe60e02ba0
+          test "$(uname -m)" = arm64
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          cmake --version
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Build only the Apple Silicon app
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx --no-install tauri build --target aarch64-apple-darwin --bundles app
+      - name: Verify and archive app
+        run: |
+          APP=client/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Airhand.app
+          test -d "$APP"
+          codesign --verify --deep --strict "$APP"
+          BIN=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")
+          lipo -verify_arch arm64 "$APP/Contents/MacOS/$BIN"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$APP" dist/Airhand-macos-arm64-41e83bc.zip
+          (cd dist && shasum -a 256 Airhand-macos-arm64-41e83bc.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Airhand-macos-arm64-41e83bc
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
